@@ -22,7 +22,7 @@ request-time deduplicate
 HTML / JSON
 ```
 
-The service is stateless and has no database. A five-minute in-process cache reduces repeated upstream requests; restarting the process simply clears it. One source failure does not prevent successful sources from being returned.
+The service is stateless and has no database. A five-minute in-process cache reduces repeated upstream requests when a warm process handles them. The cache is only a best-effort optimization: correctness never depends on it, and restarting or replacing the process simply clears it. One source failure does not prevent successful sources from being returned.
 
 ## Current Sources
 
@@ -94,13 +94,45 @@ Returns `{"status":"ok"}` without depending on upstream feed availability.
 
 ## Operational Limits
 
-- Upstream timeout: 15 seconds per feed.
+- Upstream timeout and hard end-to-end deadline: 15 seconds per feed.
 - Maximum feed response: 5 MiB.
 - Maximum requested history: 168 hours (7 days).
 - Cache: process-local, five-minute TTL.
 - Fetch concurrency: all selected configured sources are fetched concurrently.
 
 ## Deployment
+
+### GitHub to Vercel
+
+Signal Feed uses Vercel's native FastAPI support. `app/main.py` remains the application module, while `pyproject.toml` explicitly identifies `app.main:app` as the Vercel entrypoint. No route shim or JavaScript rewrite is required: the FastAPI application handles `/`, `/api/feed`, `/api/sources`, and `/health` directly.
+
+To deploy from GitHub:
+
+1. Push the repository to GitHub.
+2. Open the Vercel dashboard and choose **Add New → Project**.
+3. Import the `signal-feed` GitHub repository.
+4. Keep the repository root as the Root Directory and allow Vercel to detect FastAPI.
+5. No environment variables, database, or persistent volume are required.
+6. Deploy. Vercel will provide a production URL such as `https://signal-feed.vercel.app` and Preview URLs for subsequent pull requests.
+
+The exact `*.vercel.app` hostname is assigned by Vercel and may include an account or project suffix. Expected paths are:
+
+```text
+https://<deployment-host>/
+https://<deployment-host>/api/feed?hours=24
+https://<deployment-host>/api/sources
+https://<deployment-host>/health
+```
+
+### Vercel runtime behavior
+
+Vercel deploys this FastAPI app as one Python Function. `vercel.json` sets a 30-second maximum duration and excludes tests and local generated files from the function bundle. All configured feeds are fetched concurrently, and each source has a 15-second end-to-end deadline, so one stalled feed is returned as a source failure instead of waiting indefinitely or failing the whole aggregate response.
+
+The five-minute cache is process-local memory. In Vercel's serverless environment it is **not guaranteed** to survive across requests, function instances, deployments, or cold starts. A warm instance may reuse it, but another instance may fetch all feeds again. The service's output and failure isolation do not depend on cache persistence.
+
+Vercel's Python runtime is currently in Beta. Function duration, memory, bundle size, invocation, and monthly usage limits depend on the Vercel plan and whether Fluid compute is enabled. The configured 30-second duration fits within the documented Hobby limits, including projects without Fluid compute, but upstream network latency can still cause individual sources to be reported as unavailable. Python function bundles have a 500 MB uncompressed limit; this project's runtime dependency set is intentionally small.
+
+### Local and container deployment
 
 The included Dockerfile runs as an unprivileged user and works with ordinary container platforms such as Render, Railway, Fly.io, Google Cloud Run, and similar Python hosting.
 
@@ -116,6 +148,8 @@ uvicorn app.main:app --host 0.0.0.0 --port $PORT
 ```
 
 No provider-specific configuration, persistent volume, Redis instance, queue, scheduler, or database is required.
+
+Local Uvicorn and container deployments run as a conventional long-lived process, so their in-memory cache is usually reused until that process restarts. Vercel starts and scales function instances on demand, so cache reuse is less predictable. The FastAPI routes, parameters, normalization, filtering, and failure metadata are otherwise the same in both environments.
 
 ## Scope
 

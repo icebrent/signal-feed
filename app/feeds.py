@@ -195,6 +195,21 @@ async def fetch_source(client: httpx.AsyncClient, source: Source) -> list[FeedIt
         )
 
 
+async def fetch_source_with_deadline(client: httpx.AsyncClient, source: Source) -> list[FeedItem]:
+    """Fetch one source with a hard end-to-end deadline."""
+    started = time.perf_counter()
+    try:
+        return await asyncio.wait_for(fetch_source(client, source), timeout=FETCH_TIMEOUT_SECONDS)
+    except TimeoutError as exc:
+        _raise_fetch_error(
+            source,
+            started=started,
+            status_code=None,
+            message="source deadline exceeded",
+            cause=exc,
+        )
+
+
 @dataclass(slots=True)
 class FetchBatch:
     items: list[FeedItem]
@@ -235,7 +250,7 @@ class FeedAggregator:
                 headers={"User-Agent": USER_AGENT, "Accept": "application/rss+xml, application/atom+xml, application/xml, text/xml, */*"},
             ) as client:
                 results = await asyncio.gather(
-                    *(fetch_source(client, source) for source in missing),
+                    *(fetch_source_with_deadline(client, source) for source in missing),
                     return_exceptions=True,
                 )
             expires_at = time.monotonic() + self.cache_ttl_seconds

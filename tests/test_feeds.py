@@ -93,3 +93,23 @@ async def test_one_failed_source_does_not_break_others(monkeypatch: pytest.Monke
     batch = await FeedAggregator(cache_ttl_seconds=60).collect([good, bad])
     assert len(batch.items) == 1
     assert [failure.source_id for failure in batch.failures] == ["bad"]
+
+
+@pytest.mark.asyncio
+async def test_source_deadline_does_not_block_other_sources(monkeypatch: pytest.MonkeyPatch) -> None:
+    fast = Source("fast", "Fast", "https://fast.example/feed")
+    slow = Source("slow", "Slow", "https://slow.example/feed")
+
+    async def fake_fetch(_client: httpx.AsyncClient, source: Source) -> list[FeedItem]:
+        if source.source_id == "slow":
+            import asyncio
+
+            await asyncio.sleep(1)
+        return [item(url=f"https://example.com/{source.source_id}", published_at=NOW, source_id=source.source_id)]
+
+    monkeypatch.setattr("app.feeds.fetch_source", fake_fetch)
+    monkeypatch.setattr("app.feeds.FETCH_TIMEOUT_SECONDS", 0.01)
+    batch = await FeedAggregator(cache_ttl_seconds=0).collect([fast, slow])
+    assert [entry.source_id for entry in batch.items] == ["fast"]
+    assert [failure.source_id for failure in batch.failures] == ["slow"]
+    assert batch.failures[0].error == "source deadline exceeded"
