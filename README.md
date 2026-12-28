@@ -1,32 +1,35 @@
 # Signal Feed
 
-A lightweight stateless RSS aggregation endpoint designed for AI-assisted reading and analysis.
+Signal Feed 为人工阅读和 AI 辅助分析提供统一的新闻入口。服务按请求聚合预先配置的 RSS、Atom 和 RDF 订阅源，输出 HTML 或 JSON。它只处理订阅内容，不抓取文章全文，也不调用模型。
 
-Signal Feed fetches a fixed, trusted set of RSS, Atom, and RDF feeds and exposes recent normalized entries as server-rendered HTML or JSON. It does not crawl article pages or perform AI analysis.
+## 主要功能与接口
 
-## Architecture
+| 请求 | 结果 |
+| --- | --- |
+| `GET /` | 服务端渲染的文章列表，显示时间范围、文章数与来源可用性 |
+| `GET /api/feed` | JSON，包含 `generated_at`、`window_hours`、`count`、`sources` 和 `items` |
+| `GET /api/sources` | 列出来源 ID、名称、地址和配置状态，不访问上游 |
+| `GET /health` | 返回 `{"status":"ok"}`，仅表示服务可响应，不检查上游 |
+
+首页和聚合接口支持以下查询参数。
+
+- `hours` 为 1 到 168 的整数，默认 24。时间窗口从请求时刻向前计算。缺少有效发布时间的文章不进入结果。
+- `source` 接受一个或多个以逗号分隔的来源 ID，省略时查询全部来源。未知 ID 返回 HTTP 422。
 
 ```text
-RSS feeds
-   ↓
-concurrent fetch
-   ↓
-parse
-   ↓
-normalize
-   ↓
-rolling time filter
-   ↓
-request-time deduplicate
-   ↓
-HTML / JSON
+/api/feed
+/api/feed?hours=6
+/api/feed?hours=48&source=insideevs
+/api/feed?source=insideevs,eetimes-japan
 ```
 
-The service is stateless and has no database. A five-minute in-process cache reduces repeated upstream requests when a warm process handles them. The cache is only a best-effort optimization: correctness never depends on it, and restarting or replacing the process simply clears it. One source failure does not prevent successful sources from being returned.
+时间戳使用带 UTC 偏移的 ISO 8601 格式。部分来源失败时仍返回其他结果，通过 `sources.success`、`sources.failed` 和 `sources.failures` 查看详情。
 
-## Current Sources
+## 订阅源
 
-| Source ID | Name | Feed URL |
+来源由 [app/sources.py](app/sources.py) 维护，客户端不能提交任意订阅地址。
+
+| 来源 ID | 名称 | 订阅地址 |
 | --- | --- | --- |
 | `36kr-japan` | 36Kr Japan | https://36kr.jp/feed/ |
 | `eetimes-japan` | EE Times Japan | https://rss.itmedia.co.jp/rss/2.0/eetimes.xml |
@@ -39,11 +42,13 @@ The service is stateless and has no database. A five-minute in-process cache red
 | `smart-mobility-jp` | スマートモビリティJP | https://smart-mobility.jp/_rss/rss20.xml |
 | `autonomous-driving-lab` | 自動運転ラボ | https://jidounten-lab.com/feed |
 
-Source configuration is maintained in `app/sources.py`. Clients cannot submit arbitrary feed URLs.
+## 技术架构
 
-## Local Development
+[FastAPI 入口](app/main.py) 校验参数，[聚合模块](app/feeds.py) 并发获取所选来源、解析并统一字段，再按时间窗口筛选和去重，生成 HTML 或 JSON。每个来源有 15 秒的请求与处理时限，响应体上限为 5 MiB。
 
-Python 3.11 or newer is required.
+## 安装与运行
+
+使用 Python 3.11 或更高版本。在项目根目录用 PowerShell 执行以下命令。
 
 ```powershell
 python -m venv .venv
@@ -52,105 +57,42 @@ python -m pip install -e ".[test]"
 uvicorn app.main:app --reload
 ```
 
-Open http://127.0.0.1:8000/. Run the offline test suite with:
+打开 [本地首页](http://127.0.0.1:8000/)。在同一虚拟环境中执行 `python -m pytest` 运行离线测试。
 
-```powershell
-python -m pytest
-```
+## 构建与部署
 
-## API
+### Vercel
 
-### `GET /`
+关联 GitHub 仓库时使用仓库根目录和 FastAPI 框架。[pyproject.toml](pyproject.toml) 指定入口 `app.main:app`，路由由应用直接处理。[vercel.json](vercel.json) 将函数最长运行时间设为 30 秒，并排除测试、虚拟环境和本地生成文件。无需配置应用环境变量或数据库。
 
-Human- and AI-readable server-rendered HTML containing recent articles.
-
-### `GET /api/feed`
-
-JSON feed with generation time, rolling-window size, source success/failure metadata, and normalized items.
-
-Query parameters:
-
-- `hours`: integer from `1` to `168`; defaults to `24`. The window is measured backward from request time, not from midnight.
-- `source`: one source ID or a comma-separated list, for example `insideevs,eetimes-japan`.
-
-Examples:
+使用实际部署域名验证以下路径。先检查健康状态与来源配置，再核对首页和聚合结果。
 
 ```text
-/api/feed
-/api/feed?hours=6
-/api/feed?hours=48&source=insideevs
-/api/feed?source=insideevs,eetimes-japan
-```
-
-All timestamps are ISO 8601 values with an explicit UTC timezone offset. Entries without a usable publication timestamp are omitted from time-window results. The response contains safe per-source errors but never stack traces.
-
-### `GET /api/sources`
-
-Returns the configured source IDs, names, URLs, and configuration status. This endpoint does not fetch upstream feeds.
-
-### `GET /health`
-
-Returns `{"status":"ok"}` without depending on upstream feed availability.
-
-## Operational Limits
-
-- Upstream timeout and hard end-to-end deadline: 15 seconds per feed.
-- Maximum feed response: 5 MiB.
-- Maximum requested history: 168 hours (7 days).
-- Cache: process-local, five-minute TTL.
-- Fetch concurrency: all selected configured sources are fetched concurrently.
-
-## Deployment
-
-### GitHub to Vercel
-
-Signal Feed uses Vercel's native FastAPI support. `app/main.py` remains the application module, while `pyproject.toml` explicitly identifies `app.main:app` as the Vercel entrypoint. No route shim or JavaScript rewrite is required: the FastAPI application handles `/`, `/api/feed`, `/api/sources`, and `/health` directly.
-
-To deploy from GitHub:
-
-1. Push the repository to GitHub.
-2. Open the Vercel dashboard and choose **Add New → Project**.
-3. Import the `signal-feed` GitHub repository.
-4. Keep the repository root as the Root Directory and allow Vercel to detect FastAPI.
-5. No environment variables, database, or persistent volume are required.
-6. Deploy. Vercel will provide a production URL such as `https://signal-feed.vercel.app` and Preview URLs for subsequent pull requests.
-
-The exact `*.vercel.app` hostname is assigned by Vercel and may include an account or project suffix. Expected paths are:
-
-```text
+https://<deployment-host>/health
+https://<deployment-host>/api/sources
 https://<deployment-host>/
 https://<deployment-host>/api/feed?hours=24
-https://<deployment-host>/api/sources
-https://<deployment-host>/health
 ```
 
-### Vercel runtime behavior
+### Docker 与独立 Python 服务
 
-Vercel deploys this FastAPI app as one Python Function. `vercel.json` sets a 30-second maximum duration and excludes tests and local generated files from the function bundle. All configured feeds are fetched concurrently, and each source has a 15-second end-to-end deadline, so one stalled feed is returned as a source failure instead of waiting indefinitely or failing the whole aggregate response.
-
-The five-minute cache is process-local memory. In Vercel's serverless environment it is **not guaranteed** to survive across requests, function instances, deployments, or cold starts. A warm instance may reuse it, but another instance may fetch all feeds again. The service's output and failure isolation do not depend on cache persistence.
-
-Vercel's Python runtime is currently in Beta. Function duration, memory, bundle size, invocation, and monthly usage limits depend on the Vercel plan and whether Fluid compute is enabled. The configured 30-second duration fits within the documented Hobby limits, including projects without Fluid compute, but upstream network latency can still cause individual sources to be reported as unavailable. Python function bundles have a 500 MB uncompressed limit; this project's runtime dependency set is intentionally small.
-
-### Local and container deployment
-
-The included Dockerfile runs as an unprivileged user and works with ordinary container platforms such as Render, Railway, Fly.io, Google Cloud Run, and similar Python hosting.
+[Dockerfile](Dockerfile) 使用非特权用户运行，容器监听 8000 端口。
 
 ```powershell
 docker build -t signal-feed .
 docker run --rm -p 8000:8000 signal-feed
 ```
 
-For a platform-native Python deployment, install the project and use this start command:
+在提供 `PORT` 环境变量的 Unix 宿主中，安装项目后可用以下命令启动。
 
-```text
-uvicorn app.main:app --host 0.0.0.0 --port $PORT
+```sh
+uvicorn app.main:app --host 0.0.0.0 --port "$PORT"
 ```
 
-No provider-specific configuration, persistent volume, Redis instance, queue, scheduler, or database is required.
+## 数据存储及隐私
 
-Local Uvicorn and container deployments run as a conventional long-lived process, so their in-memory cache is usually reused until that process restarts. Vercel starts and scales function instances on demand, so cache reuse is less predictable. The FastAPI routes, parameters, normalization, filtering, and failure metadata are otherwise the same in both environments.
+服务向配置的上游发起请求。进程内缓存有效期为 5 分钟，重启或冷启动后清空，不同实例之间不共享。无需持久卷、数据库、Redis 或任务队列。应用日志记录请求方法、路径、状态码、耗时和来源处理情况。部署平台的日志留存由平台配置决定。
 
-## Scope
+## 项目状态
 
-The current service only performs deterministic RSS ingestion, parsing, normalization, rolling time filtering, basic deduplication, and HTTP presentation. Scheduling, durable seen-item state, non-RSS adapters, topic filters, full-text crawling, user accounts, and LLM-based analysis are intentionally deferred.
+目前支持按请求获取、解析、筛选、去重和展示订阅内容。尚未实现定时调度、跨请求已读记录、非订阅源适配、主题筛选、用户账户和模型分析。
