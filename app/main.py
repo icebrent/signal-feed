@@ -9,7 +9,8 @@ from datetime import datetime, timezone
 from html import escape
 
 from fastapi import FastAPI, HTTPException, Query, Request
-from fastapi.responses import HTMLResponse
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import HTMLResponse, JSONResponse
 
 from app.feeds import FeedAggregator, filter_and_deduplicate
 from app.models import FeedResponse, SourceStats
@@ -35,10 +36,23 @@ class JsonFormatter(logging.Formatter):
 handler = logging.StreamHandler()
 handler.setFormatter(JsonFormatter())
 logging.basicConfig(level=logging.INFO, handlers=[handler], force=True)
+# Structured route events replace raw request lines, which can contain secrets.
+logging.getLogger("uvicorn.access").disabled = True
+for name in ("httpx", "httpcore"):
+    logging.getLogger(name).setLevel(logging.WARNING)
 LOGGER = logging.getLogger("signal_feed")
 
 app = FastAPI(title="Signal Feed", version="1.0.0")
 aggregator = FeedAggregator()
+
+
+@app.exception_handler(RequestValidationError)
+async def invalid_request(request: Request, exc: RequestValidationError) -> JSONResponse:
+    detail = [
+        {"loc": error["loc"], "type": error["type"], "msg": "invalid request parameter"}
+        for error in exc.errors()
+    ]
+    return JSONResponse(status_code=422, content={"detail": detail})
 
 
 @app.middleware("http")
@@ -49,7 +63,7 @@ async def request_logging(request: Request, call_next):  # type: ignore[no-untyp
         "request",
         extra={
             "method": request.method,
-            "path": request.url.path,
+            "path": getattr(request.scope.get("route"), "path", "<unmatched>"),
             "status": response.status_code,
             "duration_ms": round((time.perf_counter() - started) * 1000),
         },
@@ -65,7 +79,7 @@ def parse_source_filter(source: str | None) -> list[Source]:
         raise HTTPException(status_code=422, detail="source must contain at least one source_id")
     unknown = sorted(set(ids) - SOURCE_BY_ID.keys())
     if unknown:
-        raise HTTPException(status_code=422, detail=f"unknown source_id: {', '.join(unknown)}")
+        raise HTTPException(status_code=422, detail="unknown source_id")
     return [SOURCE_BY_ID[source_id] for source_id in dict.fromkeys(ids)]
 
 
@@ -120,7 +134,7 @@ async def index(
     articles: list[str] = []
     for item in feed.items:
         title = escape(item.title or "Untitled")
-        link = f'<a href="{escape(item.url, quote=True)}">{title}</a>' if item.url else title
+        link = f'<a href="{escape(item.url, quote=True)}" rel="noreferrer noopener">{title}</a>' if item.url else title
         published = item.published_at.isoformat() if item.published_at else "Unknown"
         summary = f"<p>{escape(item.summary)}</p>" if item.summary else ""
         articles.append(

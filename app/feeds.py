@@ -6,6 +6,7 @@ import asyncio
 import calendar
 import hashlib
 import html
+import io
 import logging
 import re
 import time
@@ -13,17 +14,18 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from html.parser import HTMLParser
 from typing import Iterable, NoReturn
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import unquote_plus, urljoin, urlsplit, urlunsplit
 
 import feedparser
 import httpx
 
 from app.models import FeedItem, SourceFailure
-from app.sources import Source
+from app.sources import Source, feed_host, valid_host
 
 LOGGER = logging.getLogger("signal_feed.feeds")
 USER_AGENT = "SignalFeed/1.0 (+https://github.com/signal-feed)"
 FETCH_TIMEOUT_SECONDS = 15.0
+MAX_REDIRECTS = 3
 MAX_FEED_BYTES = 5 * 1024 * 1024
 CACHE_TTL_SECONDS = 5 * 60
 
@@ -67,21 +69,37 @@ def _entry_datetime(entry: feedparser.FeedParserDict) -> datetime | None:
     return None
 
 
+_PRIVATE_PARAM = re.compile(
+    r"(?:^|[-_.])(?:token|key|apikey|accesstoken|signature|sig|auth|authorization|"
+    r"password|passwd|secret|credential|session|sessionid|jwt|code|ticket)(?:$|[-_.])", re.I
+)
+
+
 def canonicalize_url(value: object) -> str | None:
-    if not value:
+    raw = str(value or "").strip()
+    if re.search(r"[\s\x00-\x1f\x7f\\]", raw):
         return None
-    raw = str(value).strip()
     try:
         parts = urlsplit(raw)
         port = parts.port
     except ValueError:
-        return raw
-    if not parts.scheme or not parts.netloc:
-        return raw
-    hostname = (parts.hostname or "").lower()
-    if port and not ((parts.scheme.lower() == "http" and port == 80) or (parts.scheme.lower() == "https" and port == 443)):
+        return None
+    hostname = parts.hostname or ""
+    if (
+        parts.scheme not in ("http", "https")
+        or parts.username is not None
+        or not valid_host(hostname)
+        or parts.netloc.endswith(":")
+        or port == 0
+    ):
+        return None
+    if port and port != (443 if parts.scheme == "https" else 80):
         hostname = f"{hostname}:{port}"
-    return urlunsplit((parts.scheme.lower(), hostname, parts.path or "/", parts.query, ""))
+    query = "&".join(
+        param for param in parts.query.split("&")
+        if not _PRIVATE_PARAM.search(unquote_plus(param.partition("=")[0]))
+    )
+    return urlunsplit((parts.scheme, hostname, parts.path or "/", query, ""))
 
 
 def normalize_entry(entry: feedparser.FeedParserDict, source: Source, fetched_at: datetime) -> FeedItem:
@@ -139,11 +157,27 @@ async def fetch_source(client: httpx.AsyncClient, source: Source) -> list[FeedIt
     started = time.perf_counter()
     status_code: int | None = None
     try:
-        async with client.stream("GET", source.feed_url) as response:
-            status_code = response.status_code
-            response.raise_for_status()
-            body = await _read_limited(response)
-        parsed = await asyncio.to_thread(feedparser.parse, body)
+        url = source.feed_url
+        host = feed_host(url)
+        for redirects in range(MAX_REDIRECTS + 1):
+            async with client.stream("GET", url, follow_redirects=False) as response:
+                status_code = response.status_code
+                if status_code not in (301, 302, 303, 307, 308):
+                    response.raise_for_status()
+                    body = await _read_limited(response)
+                    break
+                if redirects == MAX_REDIRECTS:
+                    raise FeedError("too many redirects")
+                location = response.headers.get("location", "")
+                if not location or re.search(r"[\s\x00-\x1f\x7f\\?#]", location):
+                    raise FeedError("invalid redirect")
+                try:
+                    url = urljoin(url, location)
+                    if feed_host(url) != host or httpx.URL(url).host != host:
+                        raise FeedError("untrusted redirect")
+                except ValueError:
+                    raise FeedError("invalid redirect") from None
+        parsed = await asyncio.to_thread(feedparser.parse, io.BytesIO(body))
         if parsed.bozo and not parsed.entries:
             exception_name = type(parsed.bozo_exception).__name__
             raise FeedError(f"malformed feed ({exception_name})")
@@ -246,7 +280,7 @@ class FeedAggregator:
             timeout = httpx.Timeout(FETCH_TIMEOUT_SECONDS)
             async with httpx.AsyncClient(
                 timeout=timeout,
-                follow_redirects=True,
+                follow_redirects=False,
                 headers={"User-Agent": USER_AGENT, "Accept": "application/rss+xml, application/atom+xml, application/xml, text/xml, */*"},
             ) as client:
                 results = await asyncio.gather(

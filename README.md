@@ -51,8 +51,8 @@ uvicorn app.main:app --reload
 | `merkmal` | Merkmal | https://merkmal-biz.jp/feed |
 | `insideevs` | InsideEVs | https://insideevs.com/rss/news/all/ |
 | `nikkei-xtech` | 日経クロステック | https://xtech.nikkei.com/rss/index.rdf |
-| `gizmodo-japan` | ギズモード・ジャパン | http://www.gizmodo.jp/index.xml |
-| `response-technology` | レスポンス（自動車テクノロジー） | http://response.jp/rss/technology.rdf |
+| `gizmodo-japan` | ギズモード・ジャパン | https://www.gizmodo.jp/feed/index.xml |
+| `response-technology` | レスポンス（自動車テクノロジー） | https://response.jp/rss/technology.rdf |
 | `z-it-hottopics` | Z+IT HotTopics | https://www.sbbit.jp/rss/HotTopics.rss |
 | `smart-mobility-jp` | スマートモビリティJP | https://smart-mobility.jp/_rss/rss20.xml |
 | `autonomous-driving-lab` | 自動運転ラボ | https://jidounten-lab.com/feed |
@@ -93,7 +93,9 @@ uvicorn app.main:app --host 0.0.0.0 --port "$PORT"
 
 ## 数据存储及隐私
 
-服务向配置的上游发起请求。进程内缓存有效期为 5 分钟，重启或冷启动后清空，不同实例之间不共享。无需持久卷、数据库、Redis 或任务队列。应用日志记录请求方法、路径、状态码、耗时和来源处理情况。部署平台的日志留存由平台配置决定。
+服务向配置的上游发起请求。进程内缓存有效期为 5 分钟，重启或冷启动后清空，不同实例之间不共享。无需持久卷、数据库、Redis 或任务队列。应用日志只记录请求方法、路由模板、状态码、耗时和来源处理情况，关闭 HTTPX 请求明细和 Uvicorn 默认访问日志。参数错误不回显输入。部署平台的日志留存由平台配置决定。
+
+订阅列表和 feed_url 公开可读，只能配置公开 HTTPS 地址，禁止凭据、查询串、片段和非标准端口。每次抓取最多跟随 3 次同主机 HTTPS 跳转，逐跳执行相同限制。不要在路径中放入秘密或使用私人订阅。文章链接仅保留有效 HTTP(S) 地址，移除片段和常见凭据参数。无效链接返回 null，首页只展示标题。第三方正文和链接仍属于外部内容，参数过滤不能识别所有敏感数据。
 
 ## 项目状态
 
