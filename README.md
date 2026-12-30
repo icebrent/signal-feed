@@ -2,6 +2,8 @@
 
 Signal Feed 为人工阅读和 AI 辅助分析提供统一的新闻入口。服务按请求聚合预先配置的 RSS、Atom 和 RDF 订阅源，输出 HTML 或 JSON。它只处理订阅内容，不抓取文章全文，也不调用模型。
 
+在线阅读可打开 [Signal Feed 正式站](https://signal-feed-beta.vercel.app/)。[健康检查](https://signal-feed-beta.vercel.app/health) 只检查服务是否可用，不请求上游订阅源。
+
 ## 安装与运行
 
 使用 Python 3.11 或更高版本。在项目根目录用 PowerShell 执行以下命令。
