@@ -2,6 +2,21 @@
 
 Signal Feed 为人工阅读和 AI 辅助分析提供统一的新闻入口。服务按请求聚合预先配置的 RSS、Atom 和 RDF 订阅源，输出 HTML 或 JSON。它只处理订阅内容，不抓取文章全文，也不调用模型。
 
+## 安装与运行
+
+使用 Python 3.11 或更高版本。在项目根目录用 PowerShell 执行以下命令。
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install -e ".[test]"
+uvicorn app.main:app --reload
+```
+
+打开 [本地首页](http://127.0.0.1:8000/)。在同一虚拟环境中执行 `python -m pytest` 运行离线测试。
+
+首次运行可先访问 [健康检查](http://127.0.0.1:8000/health)，再用 [最近 6 小时的 InsideEVs 新闻](http://127.0.0.1:8000/api/feed?hours=6&source=insideevs) 查看 JSON。前者只检查本地服务，后者会按需访问外部订阅源。
+
 ## 主要功能与接口
 
 | 请求 | 结果 |
@@ -27,7 +42,7 @@ Signal Feed 为人工阅读和 AI 辅助分析提供统一的新闻入口。服�
 
 ## 订阅源
 
-来源由 [app/sources.py](app/sources.py) 维护，客户端不能提交任意订阅地址。
+来源由 [app/sources.py](app/sources.py) 维护，客户端不能提交任意订阅地址。部署前请检查列表，`/api/sources` 会展示订阅地址，请勿加入带凭据或私人令牌的链接。
 
 | 来源 ID | 名称 | 订阅地址 |
 | --- | --- | --- |
@@ -45,19 +60,6 @@ Signal Feed 为人工阅读和 AI 辅助分析提供统一的新闻入口。服�
 ## 技术架构
 
 [FastAPI 入口](app/main.py) 校验参数，[聚合模块](app/feeds.py) 并发获取所选来源、解析并统一字段，再按时间窗口筛选和去重，生成 HTML 或 JSON。每个来源有 15 秒的请求与处理时限，响应体上限为 5 MiB。
-
-## 安装与运行
-
-使用 Python 3.11 或更高版本。在项目根目录用 PowerShell 执行以下命令。
-
-```powershell
-python -m venv .venv
-.venv\Scripts\Activate.ps1
-python -m pip install -e ".[test]"
-uvicorn app.main:app --reload
-```
-
-打开 [本地首页](http://127.0.0.1:8000/)。在同一虚拟环境中执行 `python -m pytest` 运行离线测试。
 
 ## 构建与部署
 
@@ -96,3 +98,7 @@ uvicorn app.main:app --host 0.0.0.0 --port "$PORT"
 ## 项目状态
 
 目前支持按请求获取、解析、筛选、去重和展示订阅内容。尚未实现定时调度、跨请求已读记录、非订阅源适配、主题筛选、用户账户和模型分析。
+
+## 许可证
+
+本项目的原创代码采用 [MIT License](LICENSE)。第三方依赖沿用各自的许可。订阅源提供的文章、摘要和图片不在本项目的 MIT 授权范围内。
